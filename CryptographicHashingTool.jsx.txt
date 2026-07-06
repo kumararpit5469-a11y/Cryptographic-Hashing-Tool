@@ -1,0 +1,217 @@
+import { useState, useEffect, useCallback, useRef } from "react";
+import { Fingerprint, Copy, Check, ChevronDown, History } from "lucide-react";
+
+// -----------------------------------------------------------------------
+// Minimal, dependency-free MD5 implementation (Web Crypto doesn't support
+// MD5 natively). Included for legacy/comparison purposes only — MD5 is
+// cryptographically broken and should never be used for security purposes.
+// -----------------------------------------------------------------------
+function md5(input) {
+  function rotl(x, c) { return (x << c) | (x >>> (32 - c)); }
+  function toHex(num) {
+    let s = "";
+    for (let i = 0; i < 4; i++) {
+      s += ((num >> (i * 8)) & 0xff).toString(16).padStart(2, "0");
+    }
+    return s;
+  }
+  const K = new Array(64);
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32);
+  const S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+             5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+             4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+             6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const withOne = new Uint8Array(((bytes.length + 8) >> 6 << 6) + 64);
+  withOne.set(bytes);
+  withOne[bytes.length] = 0x80;
+  const dv = new DataView(withOne.buffer);
+  dv.setUint32(withOne.length - 8, bitLen >>> 0, true);
+  dv.setUint32(withOne.length - 4, Math.floor(bitLen / 2 ** 32), true);
+
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+
+  for (let chunk = 0; chunk < withOne.length; chunk += 64) {
+    const M = new Array(16);
+    for (let i = 0; i < 16; i++) M[i] = dv.getUint32(chunk + i * 4, true);
+    let [A, B, C, D] = [a0, b0, c0, d0];
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = (F + A + K[i] + M[g]) | 0;
+      A = D; D = C; C = B;
+      B = (B + rotl(F, S[i])) | 0;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  return [a0, b0, c0, d0].map(toHex).join("");
+}
+
+const ALGORITHMS = ["MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512"];
+
+async function computeDigest(algorithm, text) {
+  if (algorithm === "MD5") return md5(text);
+  const data = new TextEncoder().encode(text);
+  const buffer = await window.crypto.subtle.digest(algorithm, data);
+  return Array.from(new Uint8Array(buffer))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// Highlights which hex characters differ from the previous hash — makes
+// the avalanche effect (tiny input change → wholesale output change) visible.
+function DiffHash({ hash, prevHash }) {
+  if (!hash) return null;
+  const chars = hash.split("");
+  return (
+    <div className="font-mono text-sm md:text-base leading-relaxed break-all">
+      {chars.map((ch, i) => {
+        const changed = !prevHash || prevHash[i] !== ch;
+        return (
+          <span
+            key={i}
+            className={changed ? "text-[#8C7CFF]" : "text-[#EDEAE3]/35"}
+          >
+            {ch}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+export default function HashingTool() {
+  const [input, setInput] = useState("blockchain for real estate");
+  const [algorithm, setAlgorithm] = useState("SHA-256");
+  const [hash, setHash] = useState("");
+  const [prevHash, setPrevHash] = useState("");
+  const [history, setHistory] = useState([]);
+  const [copied, setCopied] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const debounceRef = useRef(null);
+
+  const runHash = useCallback(async (text, algo) => {
+    const digest = await computeDigest(algo, text);
+    setPrevHash((prev) => hash || prev);
+    setHash((current) => {
+      setPrevHash(current);
+      return digest;
+    });
+    setHistory((h) => [{ text, algo, digest, time: new Date() }, ...h].slice(0, 6));
+  }, [hash]);
+
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      runHash(input, algorithm);
+    }, 150);
+    return () => clearTimeout(debounceRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [input, algorithm]);
+
+  const handleCopy = () => {
+    navigator.clipboard?.writeText(hash);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="min-h-screen w-full bg-[#0D0F1A] text-[#EDEAE3] font-[Inter,sans-serif] px-6 md:px-12 py-10">
+      <div className="max-w-3xl mx-auto">
+        {/* Header */}
+        <div className="flex items-center gap-3 mb-2">
+          <Fingerprint size={22} className="text-[#8C7CFF]" strokeWidth={1.75} />
+          <p className="text-[11px] tracking-[0.25em] uppercase text-[#EDEAE3]/45">One-way function</p>
+        </div>
+        <h1 className="font-['Space_Grotesk',sans-serif] text-3xl md:text-4xl mb-2">
+          Cryptographic Hashing Tool
+        </h1>
+        <p className="text-[#EDEAE3]/55 mb-10 max-w-xl">
+          Type anything. Watch how a single changed character rewrites the entire digest —
+          that unpredictability is what makes a hash function useful.
+        </p>
+
+        {/* Input */}
+        <label className="text-[11px] tracking-widest uppercase text-[#EDEAE3]/45 mb-2 block">
+          Input
+        </label>
+        <textarea
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          rows={3}
+          spellCheck={false}
+          className="w-full rounded-lg bg-[#151830] border border-[#EDEAE3]/10 focus:border-[#8C7CFF]/60
+                     focus:outline-none px-4 py-3 font-mono text-sm resize-none placeholder:text-[#EDEAE3]/30"
+          placeholder="Start typing..."
+        />
+
+        {/* Algorithm selector */}
+        <div className="relative mt-4 mb-8 w-48">
+          <button
+            onClick={() => setMenuOpen((o) => !o)}
+            className="w-full flex items-center justify-between rounded-lg border border-[#EDEAE3]/10
+                       bg-[#151830] px-4 py-2.5 text-sm hover:border-[#EDEAE3]/25 transition-colors"
+          >
+            {algorithm}
+            <ChevronDown size={15} className={`transition-transform ${menuOpen ? "rotate-180" : ""}`} />
+          </button>
+          {menuOpen && (
+            <div className="absolute z-10 mt-1.5 w-full rounded-lg border border-[#EDEAE3]/10 bg-[#151830] overflow-hidden shadow-xl">
+              {ALGORITHMS.map((algo) => (
+                <button
+                  key={algo}
+                  onClick={() => { setAlgorithm(algo); setMenuOpen(false); }}
+                  className={`w-full text-left px-4 py-2.5 text-sm hover:bg-[#EDEAE3]/5 transition-colors
+                    ${algo === algorithm ? "text-[#8C7CFF]" : "text-[#EDEAE3]/80"}`}
+                >
+                  {algo}
+                  {algo === "MD5" && <span className="ml-2 text-[10px] text-[#EDEAE3]/30">(broken, demo only)</span>}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Output */}
+        <label className="text-[11px] tracking-widest uppercase text-[#EDEAE3]/45 mb-2 block">
+          Digest ({algorithm}, {hash.length * 4} bits)
+        </label>
+        <div className="rounded-lg border border-[#EDEAE3]/10 bg-[#0A0C16] px-4 py-4 mb-2 relative">
+          <DiffHash hash={hash} prevHash={prevHash} />
+          <button
+            onClick={handleCopy}
+            className="absolute top-3 right-3 p-1.5 rounded-md hover:bg-[#EDEAE3]/10 transition-colors"
+            aria-label="Copy hash"
+          >
+            {copied ? <Check size={15} className="text-[#4C9A6A]" /> : <Copy size={15} className="text-[#EDEAE3]/50" />}
+          </button>
+        </div>
+        <p className="text-xs text-[#EDEAE3]/35 mb-10">
+          <span className="text-[#8C7CFF]">Highlighted</span> characters changed since your last keystroke's digest.
+        </p>
+
+        {/* History */}
+        <div className="flex items-center gap-2 text-[#EDEAE3]/45 mb-3">
+          <History size={14} />
+          <p className="text-[11px] tracking-widest uppercase">Recent digests</p>
+        </div>
+        <div className="space-y-2">
+          {history.map((h, i) => (
+            <div key={i} className="rounded-lg border border-[#EDEAE3]/10 px-4 py-3 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-sm text-[#EDEAE3]/70 truncate">{h.text || "(empty)"}</p>
+                <p className="font-mono text-xs text-[#EDEAE3]/35 truncate">{h.digest}</p>
+              </div>
+              <span className="text-[10px] tracking-widest uppercase text-[#8C7CFF]/80 shrink-0">{h.algo}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
